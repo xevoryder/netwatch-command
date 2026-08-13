@@ -1,0 +1,8 @@
+.venv/
+.netwatch/
+config/devices.toml
+__pycache__/
+*.pyc
+*.db
+*.sqlite
+.env

@@ -1,0 +1,20 @@
+# Public example targets. Copy this file to devices.toml and customize it.
+# 192.0.2.0/24 is reserved for documentation and is not a real LAN target.
+
+[[devices]]
+name = "Example Router"
+address = "192.0.2.1"
+
+[[devices]]
+name = "Local Host"
+address = "127.0.0.1"
+
+[[services]]
+name = "NetWatch Dashboard"
+host = "127.0.0.1"
+port = 8088
+
+[[services]]
+name = "Example Web Service"
+host = "127.0.0.1"
+port = 8080
