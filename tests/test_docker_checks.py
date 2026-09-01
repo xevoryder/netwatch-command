@@ -61,6 +61,72 @@ class DockerCheckTests(unittest.TestCase):
         self.assertIn("health=healthy", result.detail)
         self.assertIn("restarts=0", result.detail)
 
+    def test_published_ports_deduplicate_dual_stack_and_collapse_ranges(self):
+        payload = [{
+            "Name": "/crafty-container",
+            "State": {"Status": "running", "StartedAt": "2026-08-11T00:00:00Z"},
+            "RestartCount": 0,
+            "NetworkSettings": {
+                "Ports": {
+                    "19132/udp": [
+                        {"HostIp": "0.0.0.0", "HostPort": "19132"},
+                        {"HostIp": "::", "HostPort": "19132"},
+                    ],
+                    "25500/tcp": [
+                        {"HostIp": "0.0.0.0", "HostPort": "25500"},
+                        {"HostIp": "::", "HostPort": "25500"},
+                    ],
+                    "25501/tcp": [
+                        {"HostIp": "0.0.0.0", "HostPort": "25501"},
+                        {"HostIp": "::", "HostPort": "25501"},
+                    ],
+                    "25502/tcp": [
+                        {"HostIp": "0.0.0.0", "HostPort": "25502"},
+                        {"HostIp": "::", "HostPort": "25502"},
+                    ],
+                    "8123/tcp": [
+                        {"HostIp": "0.0.0.0", "HostPort": "8112"},
+                        {"HostIp": "::", "HostPort": "8112"},
+                    ],
+                }
+            },
+        }]
+
+        result = collect_docker_containers(run=docker_runner(payload))[0]
+
+        self.assertEqual(
+            result.address,
+            "*:19132/udp, *:25500-25502/tcp, *:8112->8123/tcp",
+        )
+
+    def test_malformed_endpoint_with_numeric_host_port_is_preserved(self):
+        payload = [{
+            "Name": "/odd-port",
+            "State": {"Status": "running", "StartedAt": "2026-08-11T00:00:00Z"},
+            "RestartCount": 0,
+            "NetworkSettings": {"Ports": {
+                "not-a-port/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}],
+            }},
+        }]
+
+        result = collect_docker_containers(run=docker_runner(payload))[0]
+
+        self.assertEqual(result.address, "0.0.0.0:8080->not-a-port/tcp")
+
+    def test_specific_ipv6_binding_is_bracketed(self):
+        payload = [{
+            "Name": "/ipv6-service",
+            "State": {"Status": "running", "StartedAt": "2026-08-11T00:00:00Z"},
+            "RestartCount": 0,
+            "NetworkSettings": {"Ports": {
+                "80/tcp": [{"HostIp": "2001:db8::10", "HostPort": "8080"}],
+            }},
+        }]
+
+        result = collect_docker_containers(run=docker_runner(payload))[0]
+
+        self.assertEqual(result.address, "[2001:db8::10]:8080->80/tcp")
+
     def test_running_container_without_healthcheck_is_healthy(self):
         payload = [{
             "Name": "/jellyfin",
@@ -74,6 +140,29 @@ class DockerCheckTests(unittest.TestCase):
         self.assertEqual(result.status, "HEALTHY")
         self.assertIn("health=not-configured", result.detail)
         self.assertEqual(result.address, "no-published-ports")
+
+    def test_exited_hermes_sandbox_containers_are_omitted(self):
+        payload = [{
+            "Name": "/hermes-2a873254",
+            "State": {"Status": "exited", "StartedAt": "2026-06-02T00:00:00Z"},
+            "RestartCount": 0,
+            "NetworkSettings": {"Ports": {}},
+        }]
+
+        self.assertEqual(collect_docker_containers(run=docker_runner(payload)), [])
+
+    def test_running_hermes_sandbox_container_is_collected(self):
+        payload = [{
+            "Name": "/hermes-2a873254",
+            "State": {"Status": "running", "StartedAt": "2026-06-02T00:00:00Z"},
+            "RestartCount": 0,
+            "NetworkSettings": {"Ports": {}},
+        }]
+
+        results = collect_docker_containers(run=docker_runner(payload))
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].name, "hermes-2a873254")
 
     def test_unhealthy_container_is_unhealthy(self):
         payload = [{

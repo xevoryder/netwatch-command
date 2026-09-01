@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections.abc import Callable
 
@@ -45,7 +46,17 @@ def collect_docker_containers(
     except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
         return [_docker_unknown("Docker inspection failed")]
 
-    return [_container_result(container) for container in containers]
+    return [
+        _container_result(container)
+        for container in containers
+        if not _is_exited_hermes_sandbox(container)
+    ]
+
+
+def _is_exited_hermes_sandbox(container: dict) -> bool:
+    name = str(container.get("Name") or "")
+    runtime = (container.get("State") or {}).get("Status")
+    return runtime == "exited" and re.fullmatch(r"/?hermes-[0-9a-f]{8}", name) is not None
 
 
 def _container_result(container: dict) -> CheckResult:
@@ -90,13 +101,83 @@ def _classify(runtime: str, health: str) -> str:
 
 def _published_ports(container: dict) -> str:
     ports = (container.get("NetworkSettings") or {}).get("Ports") or {}
-    published = []
-    for container_port, bindings in sorted(ports.items()):
+    grouped: dict[tuple[int, int, str], set[str]] = {}
+    fallback = []
+
+    for container_endpoint, bindings in ports.items():
+        try:
+            container_port_text, protocol = container_endpoint.rsplit("/", 1)
+            container_port = int(container_port_text)
+        except (AttributeError, ValueError):
+            for binding in bindings or []:
+                host_ip = binding.get("HostIp") or "*"
+                host_port = binding.get("HostPort") or "?"
+                fallback.append(
+                    f"{_render_host(host_ip)}:{host_port}->{container_endpoint}"
+                )
+            continue
+
         for binding in bindings or []:
             host_ip = binding.get("HostIp") or "*"
-            host_port = binding.get("HostPort") or "?"
-            published.append(f"{host_ip}:{host_port}->{container_port}")
-    return ", ".join(published) if published else "no-published-ports"
+            host_port_text = binding.get("HostPort") or "?"
+            try:
+                host_port = int(host_port_text)
+            except ValueError:
+                fallback.append(
+                    f"{_render_host(host_ip)}:{host_port_text}->{container_endpoint}"
+                )
+                continue
+            grouped.setdefault((host_port, container_port, protocol), set()).add(host_ip)
+
+    entries = []
+    for (host_port, container_port, protocol), host_ips in grouped.items():
+        if {"0.0.0.0", "::"}.issubset(host_ips):
+            entries.append(("*", host_port, container_port, protocol, True))
+            host_ips -= {"0.0.0.0", "::"}
+        entries.extend(
+            (host_ip, host_port, container_port, protocol, False)
+            for host_ip in sorted(host_ips)
+        )
+
+    entries.sort(
+        key=lambda item: (item[1] != item[2], item[1], item[2], item[3], item[0])
+    )
+    rendered = []
+    index = 0
+    while index < len(entries):
+        host_ip, host_port, container_port, protocol, is_dual_stack = entries[index]
+        range_end = index
+        if is_dual_stack and host_port == container_port:
+            while range_end + 1 < len(entries):
+                next_entry = entries[range_end + 1]
+                if next_entry != (
+                    host_ip,
+                    entries[range_end][1] + 1,
+                    entries[range_end][2] + 1,
+                    protocol,
+                    True,
+                ):
+                    break
+                range_end += 1
+
+        if range_end > index:
+            rendered.append(f"*:{host_port}-{entries[range_end][1]}/{protocol}")
+        elif is_dual_stack and host_port == container_port:
+            rendered.append(f"*:{host_port}/{protocol}")
+        else:
+            rendered.append(
+                f"{_render_host(host_ip)}:{host_port}->{container_port}/{protocol}"
+            )
+        index = range_end + 1
+
+    rendered.extend(sorted(fallback))
+    return ", ".join(rendered) if rendered else "no-published-ports"
+
+
+def _render_host(host_ip: str) -> str:
+    if ":" in host_ip and not host_ip.startswith("["):
+        return f"[{host_ip}]"
+    return host_ip
 
 
 def _docker_unknown(detail: str) -> CheckResult:
