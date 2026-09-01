@@ -46,7 +46,7 @@ class StoreTests(unittest.TestCase):
                         target_type=target_type,
                         name="duplicate-name",
                         address=address,
-                        status="UP",
+                        status="ONLINE",
                         latency_ms=1.0,
                         detail="current",
                         checked_at="2026-08-23T00:00:00+00:00",
