@@ -106,7 +106,7 @@ This project demonstrates:
 2. Service and port monitoring
 3. Web dashboard
 4. Historical logging
-5. Alerts
+5. State-change alerts with duplicate suppression and recovery events — implemented
 6. Docker inventory and health classification — implemented
 7. WireGuard monitoring
 8. Automated troubleshooting reports
